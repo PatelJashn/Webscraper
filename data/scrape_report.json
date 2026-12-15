@@ -1,0 +1,42 @@
+{
+  "generated_at_utc": "2026-12-15T22:00:42.353339+00:00",
+  "requested_sources": [
+    "tmdb",
+    "wikidata",
+    "tvmaze"
+  ],
+  "source_results": {
+    "tmdb": {
+      "status": "success",
+      "records": 10,
+      "pages_scanned": 1,
+      "posters_downloaded_this_run": 0,
+      "posters_reused": 10,
+      "poster_failures": 0,
+      "json_file": "C:\\Data engineering\\webscraper\\data\\movies.json",
+      "csv_file": "C:\\Data engineering\\webscraper\\data\\movies.csv"
+    },
+    "wikidata": {
+      "status": "success",
+      "records": 10,
+      "json_file": "C:\\Data engineering\\webscraper\\data\\wikidata_movies.json",
+      "csv_file": "C:\\Data engineering\\webscraper\\data\\wikidata_movies.csv",
+      "method": "SPARQL query to Wikidata Query Service"
+    },
+    "tvmaze": {
+      "status": "success",
+      "records": 10,
+      "directory_pages_loaded": 1,
+      "show_pages_found": 10,
+      "failed_or_incomplete_pages": 0,
+      "error_examples": [],
+      "json_file": "C:\\Data engineering\\webscraper\\data\\tvmaze_shows.json",
+      "csv_file": "C:\\Data engineering\\webscraper\\data\\tvmaze_shows.csv",
+      "method": "Playwright + BeautifulSoup scraping of public TVmaze HTML pages; no TVmaze API used"
+    }
+  },
+  "total_combined_records": 30,
+  "combined_json_file": "C:\\Data engineering\\webscraper\\data\\all_sources.json",
+  "combined_csv_file": "C:\\Data engineering\\webscraper\\data\\all_sources.csv",
+  "failed_sources": []
+}
