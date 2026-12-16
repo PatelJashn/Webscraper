@@ -1,11 +1,10 @@
-"""Collect movie/TV data from TMDB, Wikidata, and TVmaze.
+"""Collect 3,000 movie/TV records from TMDB, Wikidata, and TVmaze.
 
 TMDB: official API (requires TMDB_TOKEN in .env)
 Wikidata: public SPARQL Query Service
 TVmaze: public HTML pages scraped with Playwright + BeautifulSoup (no TVmaze API)
 
-Outputs are written under ./data. Each source is saved separately and a
-combined, flattened dataset is also generated for later ETL work.
+Outputs are written under ./data as one combined CSV and up to 50 TMDB images.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -32,8 +30,9 @@ from dotenv import load_dotenv
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-POSTER_DIR = DATA_DIR / "posters"
+IMAGE_DIR = DATA_DIR / "images"
 ENV_FILE = BASE_DIR / ".env"
+MAX_IMAGES = 50
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_DISCOVER_URL = f"{TMDB_API_BASE}/discover/movie"
@@ -51,8 +50,8 @@ REQUEST_TIMEOUT = (15, 70)
 MAX_RETRIES = 5
 
 DEFAULT_TMDB_TARGET = int(os.getenv("TMDB_TARGET", "1000"))
-DEFAULT_WIKIDATA_TARGET = int(os.getenv("WIKIDATA_TARGET", "300"))
-DEFAULT_TVMAZE_TARGET = int(os.getenv("TVMAZE_TARGET", "200"))
+DEFAULT_WIKIDATA_TARGET = int(os.getenv("WIKIDATA_TARGET", "1000"))
+DEFAULT_TVMAZE_TARGET = int(os.getenv("TVMAZE_TARGET", "1000"))
 
 TMDB_API_DELAY = 0.20
 TMDB_IMAGE_DELAY = 0.10
@@ -127,12 +126,6 @@ def request_with_retries(
     raise RuntimeError("Request failed unexpectedly.")
 
 
-def save_json(path: Path, rows: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as file:
-        json.dump(rows, file, ensure_ascii=False, indent=2)
-
-
 def csv_safe_value(value: Any) -> Any:
     if value is None:
         return ""
@@ -143,13 +136,11 @@ def csv_safe_value(value: Any) -> Any:
     return value
 
 
-def save_json_and_csv(prefix: str, rows: list[dict[str, Any]]) -> tuple[Path, Path]:
-    json_path = DATA_DIR / f"{prefix}.json"
-    csv_path = DATA_DIR / f"{prefix}.csv"
-    save_json(json_path, rows)
+def save_csv(path: Path, rows: list[dict[str, Any]]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     csv_rows = [{key: csv_safe_value(value) for key, value in row.items()} for row in rows]
-    pd.DataFrame(csv_rows).to_csv(csv_path, index=False, encoding="utf-8-sig")
-    return json_path, csv_path
+    pd.DataFrame(csv_rows).to_csv(path, index=False, encoding="utf-8-sig")
+    return path
 
 
 def clean_text(value: str | None) -> str | None:
@@ -245,8 +236,8 @@ def detect_image_extension(content: bytes) -> str | None:
     return None
 
 
-def find_existing_poster(movie_id: int) -> Path | None:
-    for file_path in POSTER_DIR.glob(f"{movie_id}.*"):
+def find_existing_image(movie_id: int) -> Path | None:
+    for file_path in IMAGE_DIR.glob(f"{movie_id}.*"):
         try:
             if detect_image_extension(file_path.read_bytes()[:16]):
                 return file_path
@@ -265,7 +256,7 @@ def scrape_tmdb(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         )
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    POSTER_DIR.mkdir(parents=True, exist_ok=True)
+    IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 
     session = make_session({
         "Authorization": f"Bearer {token}",
@@ -320,9 +311,9 @@ def scrape_tmdb(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         time.sleep(TMDB_API_DELAY)
 
     movies = list(by_id.values())[:target]
-    failed_posters = 0
-    downloaded_posters = 0
-    reused_posters = 0
+    failed_images = 0
+    downloaded_images = 0
+    reused_images = 0
     image_session = make_session({"Accept": "image/*,*/*"})
 
     for index, movie in enumerate(movies, start=1):
@@ -332,12 +323,12 @@ def scrape_tmdb(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         poster_file = None
         poster_status = "no_poster_path"
 
-        if poster_path:
-            existing = find_existing_poster(movie_id)
+        if poster_path and downloaded_images + reused_images < MAX_IMAGES:
+            existing = find_existing_image(movie_id)
             if existing:
-                poster_file = f"posters/{existing.name}"
+                poster_file = f"images/{existing.name}"
                 poster_status = "already_present"
-                reused_posters += 1
+                reused_images += 1
             else:
                 image_url = f"{TMDB_IMAGE_BASE}/{str(poster_path).lstrip('/')}"
                 try:
@@ -348,13 +339,13 @@ def scrape_tmdb(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                     if not extension:
                         raise ValueError("TMDB returned content that was not a supported image format")
                     file_name = f"{movie_id}{extension}"
-                    (POSTER_DIR / file_name).write_bytes(image_response.content)
-                    poster_file = f"posters/{file_name}"
+                    (IMAGE_DIR / file_name).write_bytes(image_response.content)
+                    poster_file = f"images/{file_name}"
                     poster_status = "downloaded"
-                    downloaded_posters += 1
+                    downloaded_images += 1
                 except Exception as exc:  # one poster failure should not stop the dataset
                     poster_status = f"failed: {str(exc)[:180]}"
-                    failed_posters += 1
+                    failed_images += 1
                 time.sleep(TMDB_IMAGE_DELAY)
 
         movie["genre_names"] = genre_names
@@ -369,19 +360,15 @@ def scrape_tmdb(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
 
         if index % 50 == 0 or index == len(movies):
             print(
-                f"  posters {index}/{len(movies)} | new {downloaded_posters} | "
-                f"reused {reused_posters} | failed {failed_posters}"
+                f"  images {index}/{len(movies)} | new {downloaded_images} | "
+                f"reused {reused_images} | failed {failed_images}"
             )
 
-    # Keep the familiar filenames from the user's original scraper.
-    save_json(DATA_DIR / "movies.json", movies)
-    tmdb_csv_rows = []
-    for movie in movies:
-        row = dict(movie)
-        row["genre_ids"] = ", ".join(str(v) for v in (movie.get("genre_ids") or []))
-        row["genre_names"] = ", ".join(movie.get("genre_names") or [])
-        tmdb_csv_rows.append({k: csv_safe_value(v) for k, v in row.items()})
-    pd.DataFrame(tmdb_csv_rows).to_csv(DATA_DIR / "movies.csv", index=False, encoding="utf-8-sig")
+    if downloaded_images + reused_images < MAX_IMAGES:
+        raise RuntimeError(
+            f"Expected {MAX_IMAGES} images, but collected "
+            f"{downloaded_images + reused_images}."
+        )
 
     canonical = [
         canonical_record(
@@ -405,11 +392,9 @@ def scrape_tmdb(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     report = {
         "records": len(movies),
         "pages_scanned": pages_scanned,
-        "posters_downloaded_this_run": downloaded_posters,
-        "posters_reused": reused_posters,
-        "poster_failures": failed_posters,
-        "json_file": str(DATA_DIR / "movies.json"),
-        "csv_file": str(DATA_DIR / "movies.csv"),
+        "images_downloaded_this_run": downloaded_images,
+        "images_reused": reused_images,
+        "image_failures": failed_images,
     }
     print(f"[TMDB] Finished: {len(movies)} movies.")
     return canonical, report
@@ -511,11 +496,8 @@ def scrape_wikidata(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not records:
         raise RuntimeError("Wikidata returned zero film records. Check the query service or try again later.")
 
-    json_path, csv_path = save_json_and_csv("wikidata_movies", records)
     report = {
         "records": len(records),
-        "json_file": str(json_path),
-        "csv_file": str(csv_path),
         "method": "SPARQL query to Wikidata Query Service",
     }
     print(f"[WIKIDATA] Finished: {len(records)} films.")
@@ -755,61 +737,16 @@ def scrape_tvmaze(target: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
             "Playwright may be blocked, or the directory pages did not load correctly."
         )
 
-    json_path, csv_path = save_json_and_csv("tvmaze_shows", records)
     report = {
         "records": len(records),
         "directory_pages_loaded": list_pages_loaded,
         "show_pages_found": len(show_links),
         "failed_or_incomplete_pages": len(errors),
         "error_examples": errors[:15],
-        "json_file": str(json_path),
-        "csv_file": str(csv_path),
         "method": "Playwright + BeautifulSoup scraping of public TVmaze HTML pages; no TVmaze API used",
     }
     print(f"[TVMAZE] Finished: {len(records)} show records.")
     return records, report
-
-
-def load_existing_tmdb_records() -> list[dict[str, Any]]:
-    """Reuse a previous TMDB movies.json without calling the TMDB API again."""
-    existing_path = DATA_DIR / "movies.json"
-    if not existing_path.exists():
-        return []
-    try:
-        with existing_path.open("r", encoding="utf-8") as file:
-            raw_movies = json.load(file)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"[TMDB] Could not reuse existing movies.json: {exc}")
-        return []
-
-    if not isinstance(raw_movies, list):
-        return []
-
-    reused = []
-    for movie in raw_movies:
-        if not isinstance(movie, dict) or movie.get("id") is None:
-            continue
-        genres = movie.get("genre_names") or movie.get("genres") or []
-        if isinstance(genres, str):
-            genres = [part.strip() for part in genres.split(",") if part.strip()]
-        reused.append(
-            canonical_record(
-                source="tmdb",
-                source_id=movie.get("id"),
-                record_type="movie",
-                title=movie.get("title"),
-                source_url=movie.get("source_url") or f"https://www.themoviedb.org/movie/{movie.get('id')}",
-                release_date=movie.get("release_date"),
-                genres=genres,
-                rating=safe_float(movie.get("vote_average")),
-                rating_votes=safe_int(movie.get("vote_count")),
-                description=movie.get("overview"),
-                original_language=movie.get("original_language"),
-                image_url=movie.get("poster_url"),
-                poster_file=movie.get("poster_file"),
-            )
-        )
-    return reused
 
 
 # ---------------------------------------------------------------------------
@@ -817,7 +754,7 @@ def load_existing_tmdb_records() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Collect data from TMDB, Wikidata and TVmaze into JSON/CSV files."
+        description="Collect 1,000 records each from TMDB, Wikidata and TVmaze."
     )
     parser.add_argument(
         "--sources",
@@ -844,24 +781,8 @@ def main() -> int:
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     all_records: list[dict[str, Any]] = []
-    report: dict[str, Any] = {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "requested_sources": args.sources,
-        "source_results": {},
-    }
+    source_results: dict[str, dict[str, Any]] = {}
     failed_sources = []
-
-    # When testing Wikidata/TVmaze alone, include the user's existing TMDB
-    # dataset in the combined output without re-downloading or overwriting it.
-    if "tmdb" not in args.sources:
-        cached_tmdb = load_existing_tmdb_records()
-        if cached_tmdb:
-            all_records.extend(cached_tmdb)
-            report["source_results"]["tmdb"] = {
-                "status": "reused_existing",
-                "records": len(cached_tmdb),
-                "file": str(DATA_DIR / "movies.json"),
-            }
 
     print("=" * 68)
     print("THREE-SOURCE MOVIE / TV DATA COLLECTION")
@@ -871,39 +792,37 @@ def main() -> int:
     for source in args.sources:
         try:
             rows, source_report = collectors[source](targets[source])
+            if len(rows) != targets[source]:
+                raise RuntimeError(
+                    f"Expected {targets[source]} records, but collected {len(rows)}."
+                )
             all_records.extend(rows)
-            report["source_results"][source] = {"status": "success", **source_report}
+            source_results[source] = {"status": "success", **source_report}
         except Exception as exc:
             failed_sources.append(source)
-            report["source_results"][source] = {
+            source_results[source] = {
                 "status": "failed",
                 "error": str(exc),
             }
             print(f"\n[{source.upper()}] FAILED: {exc}")
             print("  Continuing with the other selected sources.")
 
-    combined_json, combined_csv = save_json_and_csv("all_sources", all_records)
-    report["total_combined_records"] = len(all_records)
-    report["combined_json_file"] = str(combined_json)
-    report["combined_csv_file"] = str(combined_csv)
-    report["failed_sources"] = failed_sources
-    report_path = DATA_DIR / "scrape_report.json"
-    with report_path.open("w", encoding="utf-8") as file:
-        json.dump(report, file, ensure_ascii=False, indent=2)
+    output_path = DATA_DIR / "movies_3000.csv"
+    if not failed_sources and len(all_records) == sum(targets[source] for source in args.sources):
+        save_csv(output_path, all_records)
 
     print("\n" + "=" * 68)
     print("COLLECTION SUMMARY")
     print("=" * 68)
     for source in args.sources:
-        result = report["source_results"].get(source, {})
+        result = source_results.get(source, {})
         print(f"{source.upper():10} {result.get('status', 'unknown'):8} {result.get('records', 0)} records")
     print(f"TOTAL: {len(all_records)} records")
-    print(f"Combined JSON: {combined_json}")
-    print(f"Combined CSV:  {combined_csv}")
-    print(f"Report:        {report_path}")
     if failed_sources:
-        print("\nSome sources failed. See data/scrape_report.json for details.")
+        print("\nSome sources failed or returned fewer records than requested; no combined CSV was written.")
         return 1
+    print(f"Dataset: {output_path}")
+    print(f"Images:  {IMAGE_DIR} ({MAX_IMAGES} files)")
     print("\nAll selected sources completed successfully.")
     return 0
 
